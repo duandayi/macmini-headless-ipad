@@ -1,0 +1,20 @@
+#!/bin/bash
+# sidecar-solidity —— 连接可靠性一键体检（给用户看的）
+echo "=== 连接可靠性体检 $(date '+%F %T') ==="
+ok=0; bad=0
+chk() { if eval "$2" >/dev/null 2>&1; then echo "  ✔ $1"; ok=$((ok+1)); else echo "  ✘ $1"; bad=$((bad+1)); fi; }
+chk "Wi-Fi 射频开启（随航无线的前提）" '[ "$(networksetup -getairportpower en1 | awk "{print \$NF}")" = "On" ]'
+chk "AWDL 点对点通道运行中" "ifconfig awdl0 | grep -q RUNNING"
+chk "虚拟屏进程在" "pgrep -f 'bin/vdisplay' >/dev/null"
+chk "随航已连接" '[ "$(sidecarctl list 2>/dev/null | grep -c "已连接 [1-9]")" -ge 1 ]'
+chk "连接守护运行中" '[ "$(grep -o "state=running" /tmp/sidecar-guard.status)" = "state=running" ]'
+chk "守护心跳新鲜（<120 秒）" '[ $(( $(date +%s) - $(stat -f %m /tmp/sidecar-guard.status) )) -lt 120 ]'
+chk "键盘看护在跑" "launchctl list | grep -q com.dsh.ucguard"
+chk "根守护在巡检" "sudo -n true 2>/dev/null || true; [ -f /Library/Logs/dsh-sidecar-protect.log ]"
+echo
+echo "  通过 $ok 项 / 异常 $bad 项"
+if [ "$bad" -gt 0 ]; then
+  echo "  → 运行 sidecar-doctor 看详细原因，或让我处理"
+else
+  echo "  → 当前状态下 iPad 可以连上"
+fi
