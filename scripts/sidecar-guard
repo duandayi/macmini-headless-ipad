@@ -1,5 +1,5 @@
 #!/bin/bash
-# sidecar-guard v30 — 私有 API 直连 + USB 优先 + 近场感应 + 不打扰用户
+# sidecar-guard v31 — 私有 API 直连 + USB 优先 + 近场感应 + 不打扰用户
 LOG="$HOME/Library/Logs/sidecar-guard.log"
 STATUS="/tmp/sidecar-guard.status"
 PAUSE="$HOME/.sidecar-pause"
@@ -14,7 +14,13 @@ GU=$(id -u)
 COOLDOWN_FILE=/tmp/sidecar-cooldown
 BOOT_PHASE=300
 PAUSE_MAX=600          # 暂停上限 10 分钟
-logit() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+logit() {
+    # 日志轮转：超过 2MB 切一份，只留一个旧文件
+    if [ -f "$LOG" ] && [ "$(stat -f%z "$LOG" 2>/dev/null || echo 0)" -gt 2097152 ]; then
+        mv -f "$LOG" "$LOG.1" 2>/dev/null
+    fi
+    echo "$(date '+%F %T') $*" >> "$LOG"
+}
 
 # Wi-Fi 射频必须开着：随航无线走 AWDL（点对点），不需要连网络，但需要射频
 wifi_ensure() {
@@ -105,7 +111,7 @@ ipad_rssi() {
 
 BT=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+).*/\1/')
 UPTIME=$(( $(date +%s) - BT ))
-logit "=== sidecar-guard v30 启动 (pid $$, 开机后 ${UPTIME}s) ==="
+logit "=== sidecar-guard v31 启动 (pid $$, 开机后 ${UPTIME}s) ==="
 # 预热：立刻触发一次设备发现（sidecarctl 在列表为空时会强制从 relay 拉取）
 wifi_ensure
 "$BIN/sidecarctl" list >/dev/null 2>&1 &
@@ -166,6 +172,7 @@ while true; do
 
     if connected; then
         if [ "$FAILS" -gt 0 ]; then logit "已恢复（本次累计重连 ${CONNECTS} 次）"; fi
+        DISC_NOTIFIED=0; DISC_START=0
         if [ "$FAIL_TOTAL" -gt 0 ]; then
             logit "[恢复] 断开 ${SECONDS_SINCE_DISCONNECT}s，共尝试 ${FAIL_TOTAL} 次${RESCUED:+，最高用到 ${RESCUED}}"
             printf '%s|成功|恢复|%s|%s\n' "$(date '+%F %T')" "${RESCUED:-L1}" "$SECONDS_SINCE_DISCONNECT" >> "$RESCUE_LOG"
@@ -174,6 +181,13 @@ while true; do
         FAIL_TOTAL=0; DISCONNECTED_AT=0; RESCUED=""
     else
         state=no
+        # 断开满 2 分钟 → 弹一次通知，免得用户不知道在恢复中
+        [ "${DISC_START:-0}" -eq 0 ] && DISC_START=$now
+        if [ "${DISC_NOTIFIED:-0}" -eq 0 ] && [ $(( now - DISC_START )) -ge 120 ]; then
+            DISC_NOTIFIED=1
+            logit "[通知] 已断开 $(( now - DISC_START ))s，仍在自动尝试恢复"
+            osascript -e 'display notification "iPad 连接中断，正在自动恢复（无需操作）" with title "随航"' >/dev/null 2>&1 &
+        fi
         if [ "$now" -lt "$COOLDOWN_UNTIL" ]; then
             # 冷却中：iPad 回到很近的地方（> -50dBm）连续两次 → 自动取消冷却
             if [ -n "$rssi" ] && [ "$rssi" -gt -50 ] 2>/dev/null; then
@@ -239,13 +253,14 @@ while true; do
                     # 设备还能被发现 → 链路即将恢复，快速重试（10 秒）
                     # 设备找不到   → 多半是 iPad 关机，慢速重试（120 秒），省电
                     devs=$(devices_count)
+                    [ "$devs" -ge 1 ] && { BACKOFF=3; }
                     [ "$devs" -eq 0 ] && wifi_ensure
                     BACKOFF=$(( BACKOFF * 2 ))
                     if [ "$UP" -lt "$BOOT_PHASE" ]; then
                         # 开机阶段：设备刚上电、蓝牙还没广播，3 秒一试，尽快连上
                         [ "$BACKOFF" -gt 3 ] && BACKOFF=3
                     elif [ "$devs" -ge 1 ]; then
-                        [ "$BACKOFF" -gt 10 ] && BACKOFF=10
+                        [ "$BACKOFF" -gt 3 ] && BACKOFF=3
                     else
                         [ "$BACKOFF" -gt 120 ] && BACKOFF=120
                     fi
