@@ -1,5 +1,5 @@
 #!/bin/bash
-# sidecar-guard v28 — 私有 API 直连 + USB 优先 + 近场感应 + 不打扰用户
+# sidecar-guard v29 — 私有 API 直连 + USB 优先 + 近场感应 + 不打扰用户
 LOG="$HOME/Library/Logs/sidecar-guard.log"
 STATUS="/tmp/sidecar-guard.status"
 PAUSE="$HOME/.sidecar-pause"
@@ -22,8 +22,8 @@ wifi_ensure() {
     st=$(networksetup -getairportpower en1 2>/dev/null | awk '{print $NF}')
     if [ "$st" = "Off" ]; then
         networksetup -setairportpower en1 on >/dev/null 2>&1
-        sleep 2
-        logit "[Wi-Fi 看门狗] 检测到 Wi-Fi 射频被关闭，已自动打开（关闭会导致随航必须插线）"
+        sleep 3
+        logit "[Wi-Fi 看门狗] Wi-Fi 射频被关闭 → 已自动打开，等待 AWDL 重建后重连"
         return 1
     fi
     return 0
@@ -95,7 +95,7 @@ ipad_rssi() {
 
 BT=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+).*/\1/')
 UPTIME=$(( $(date +%s) - BT ))
-logit "=== sidecar-guard v28 启动 (pid $$, 开机后 ${UPTIME}s) ==="
+logit "=== sidecar-guard v29 启动 (pid $$, 开机后 ${UPTIME}s) ==="
 # 预热：立刻触发一次设备发现（sidecarctl 在列表为空时会强制从 relay 拉取）
 wifi_ensure
 "$BIN/sidecarctl" list >/dev/null 2>&1 &
@@ -107,6 +107,20 @@ RESCUED=""            # 本次恢复用到的最高级别
 
 while true; do
     now=$(date +%s); TICKN=$((TICKN+1))
+
+    # --- Wi-Fi 射频看门狗：每轮都查，误关后 5 秒内自动恢复 ---
+    if wifi_ensure; then :; else
+        # 刚把 Wi-Fi 打开：AWDL 需要几秒重建，重置退避并立刻重试一次
+        FAILS=0; FAIL_TOTAL=0; BACKOFF=3; NEAR=0
+        sleep 4
+        if ! connected && [ "$(devices_count)" -ge 1 ]; then
+            logit "[Wi-Fi 恢复] 立刻尝试重连"
+            "$BIN/sidecarctl" connect "$TARGET" >/dev/null 2>&1
+            sleep 2
+            connected && logit "重连成功（Wi-Fi 恢复后）"
+        fi
+        state=$([ "$(connected_count)" -ge 1 ] && echo yes || echo no)
+    fi
 
     # --- 暂停（最多 10 分钟自动恢复）---
     if [ -f "$PAUSE" ]; then
@@ -129,6 +143,8 @@ while true; do
         sleep 3
     fi
 
+    devs_prev=${devs_prev:-0}
+    if [ "$devs_now" -eq 0 ] 2>/dev/null; then devs_prev=0; fi
     usb=no; ipad_on_usb && usb=yes
     rssi=$(ipad_rssi)
     UP=$(( $(date +%s) - BT ))
