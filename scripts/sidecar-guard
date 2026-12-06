@@ -1,5 +1,5 @@
 #!/bin/bash
-# sidecar-guard v31 — 私有 API 直连 + USB 优先 + 近场感应 + 不打扰用户
+# sidecar-guard v32 — 私有 API 直连 + USB 优先 + 近场感应 + 不打扰用户
 LOG="$HOME/Library/Logs/sidecar-guard.log"
 STATUS="/tmp/sidecar-guard.status"
 PAUSE="$HOME/.sidecar-pause"
@@ -111,7 +111,7 @@ ipad_rssi() {
 
 BT=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+).*/\1/')
 UPTIME=$(( $(date +%s) - BT ))
-logit "=== sidecar-guard v31 启动 (pid $$, 开机后 ${UPTIME}s) ==="
+logit "=== sidecar-guard v32 启动 (pid $$, 开机后 ${UPTIME}s) ==="
 # 预热：立刻触发一次设备发现（sidecarctl 在列表为空时会强制从 relay 拉取）
 wifi_ensure
 "$BIN/sidecarctl" list >/dev/null 2>&1 &
@@ -169,6 +169,23 @@ while true; do
     rssi=$(ipad_rssi)
     UP=$(( $(date +%s) - BT ))
     [ -f "$COOLDOWN_FILE" ] && COOLDOWN_UNTIL=$(cat "$COOLDOWN_FILE" 2>/dev/null || echo 0)
+
+    # --- 黑屏守护：会话在线，但 iPad 上没有画面屏 → 重建镜像 ---
+    screens=$("$BIN/dcount" 2>/dev/null || echo 1)
+    if connected && [ "${screens:-1}" -lt 1 ] 2>/dev/null; then
+        [ "${BLACK_SINCE:-0}" -eq 0 ] && BLACK_SINCE=$now
+        if [ $(( now - BLACK_SINCE )) -ge 15 ]; then
+            logit "[黑屏守护] 会话在线但 iPad 无画面 $(( now - BLACK_SINCE ))s，重建镜像"
+            launchctl kickstart -k "gui/$GU/com.dsh.vdisplay" >/dev/null 2>&1
+            sleep 3
+            "$BIN/sidecarctl" disconnect >/dev/null 2>&1; sleep 2
+            "$BIN/sidecarctl" connect "$TARGET" >/dev/null 2>&1
+            BLACK_SINCE=0
+            sleep 3
+        fi
+    else
+        BLACK_SINCE=0
+    fi
 
     if connected; then
         if [ "$FAILS" -gt 0 ]; then logit "已恢复（本次累计重连 ${CONNECTS} 次）"; fi
